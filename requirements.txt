@@ -4,6 +4,10 @@ pandas
 numpy
 scikit-learn
 xgboost
-prophet
 pymongo
 python-dotenv
+mcp>=2.3,<3
+pyjwt>=2.8
+# Training-only baseline (python train.py --skip-prophet to skip it)
+prophet
+joblib

@@ -13,18 +13,7 @@
 
 ---
 
-## 📋 Table of Contents
-
-- [Overview](#-overview)
-- [Architecture](#-architecture)
-- [ML Pipeline](#-ml-pipeline)
-- [API Reference](#-api-reference)
-- [Setup & Installation](#-setup--installation)
-- [Training the Model](#-training-the-model)
-- [Configuration](#-configuration)
-- [Performance](#-performance)
-- [File Structure](#-file-structure)
-- [Troubleshooting](#-troubleshooting)
+> **New:** the service now also exposes its forecasts over **MCP (Model Context Protocol)** at `/mcp`, so LLM agents (the Deligo chatbot, desktop AI assistants, the MCP Inspector) can ask about demand directly. REST and MCP share one forecasting core, and both are authenticated. See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for the architecture, auth model, MCP tools and an end-to-end example.
 
 ---
 
@@ -97,7 +86,7 @@ The training pipeline (`train.py`) trains **two** models, each serving a differe
 
 ## 🔬 ML Pipeline
 
-### 1. Data Pipeline (`data_pipeline.py`)
+### 1. Data Pipeline (`core/data.py`)
 
 ```
 MongoDB (orders collection)
@@ -123,7 +112,7 @@ MongoDB (orders collection)
 - Missing dates are filled with `quantity = 0` to represent zero-demand days (critical for time-series features)
 - The date range spans from the earliest order to the latest, ensuring full coverage
 
-### 2. Feature Engineering (`feature_engineering.py`)
+### 2. Feature Engineering (`core/features.py`)
 
 The following features are computed **per-product** from the raw daily demand:
 
@@ -253,6 +242,18 @@ Find products where predicted demand exceeds current stock.
 
 ---
 
+### Authentication
+
+When `DEMAND_SERVICE_KEY` is set, every `/api/*` call must send `X-Service-Key: <key>` (Deligo's `/api/seller/demand` route does this).
+
+### `GET /api/model-info`
+
+Model type, features, training date, metrics and the data range.
+
+### `POST /mcp` (MCP, Streamable HTTP)
+
+MCP endpoint with tools `forecast_product_demand`, `get_stock_alerts`, `top_demand_products`, `suggest_restock`, `compare_demand`; resources `demand://model/info`, `demand://products/{id}/history`; prompt `weekly_inventory_review`. Requires `Authorization: Bearer <jwt>` minted by Deligo's `GET /api/demand/mcp-token` (or `python auth.py --seller-id <id>` in development). Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ### `GET /docs`
 
 FastAPI auto-generated interactive Swagger documentation.
@@ -271,7 +272,6 @@ FastAPI auto-generated interactive Swagger documentation.
 
 ```bash
 # 1. Navigate to the demand server directory
-cd demand-server
 
 # 2. Create a Python virtual environment
 python3 -m venv venv
@@ -318,7 +318,6 @@ You should retrain the model when:
 ### Running Training
 
 ```bash
-cd demand-server
 source venv/bin/activate
 python train.py
 ```
@@ -360,21 +359,18 @@ Pipeline finished successfully.
 
 ## ⚙️ Configuration
 
-### Environment Variables
+All settings are environment variables (or `.env` here, or Deligo's `../.env.local`). See [`.env.example`](.env.example).
 
-The server reads from the parent directory's `.env.local` file:
-
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `MONGODB_URI` | ✅ | MongoDB connection string (shared with main app) |
-
-### Internal Constants
-
-| Constant | Value | File | Description |
-|----------|-------|------|-------------|
-| `CACHE_TTL_SECONDS` | `300` (5 min) | `main.py` | How often to refresh the in-memory demand cache |
-| `MODEL_PATH` | `models/xgboost_demand.json` | `main.py` | Path to the trained XGBoost model |
-| Port | `8004` | `main.py` | Server port |
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `MONGODB_URI` | required | Shared Deligo MongoDB |
+| `DEMAND_HOST` / `DEMAND_PORT` | `127.0.0.1` / `8004` | Bind address |
+| `DEMAND_ALLOWED_ORIGINS` | `http://localhost:3000` | CORS origins |
+| `DEMAND_SERVICE_KEY` | unset | Required `X-Service-Key` for `/api/*` |
+| `DEMAND_JWT_SECRET` | unset | Verifies MCP tokens; `/mcp` is disabled without it |
+| `DEMAND_ALLOW_INSECURE_MCP` | `0` | Local dev only: `/mcp` without tokens, caller is admin |
+| `DEMAND_FORECAST_ANCHOR` | `data` | `data` = forecast from the day after the last order; `today` = from today |
+| `DEMAND_CACHE_TTL` | `300` | Seconds between demand cache reloads |
 
 ---
 
@@ -402,36 +398,14 @@ The server implements a **warm cache** architecture:
 ## 📂 File Structure
 
 ```
-demand-server/
-├── main.py                  # FastAPI application & API endpoints
-│                            #   - /api/forecast/{product_id}
-│                            #   - /api/stock-alerts
-│                            #   - In-memory caching logic
-│
-├── train.py                 # ML training pipeline
-│                            #   - Prophet baseline training
-│                            #   - XGBoost regressor training
-│                            #   - Model evaluation & saving
-│
-├── data_pipeline.py         # Data extraction & transformation
-│                            #   - MongoDB connection
-│                            #   - Order → daily demand aggregation
-│                            #   - Continuous date range reindexing
-│
-├── feature_engineering.py   # Feature computation
-│                            #   - Calendar features
-│                            #   - Lag features (1, 7, 14, 30 days)
-│                            #   - Rolling statistics (mean, std)
-│
-├── requirements.txt         # Python dependencies
-│
-├── models/                  # Trained model artifacts (git-ignored)
-│   ├── xgboost_demand.json  # Production XGBoost model
-│   └── prophet_global.pkl   # Prophet baseline (reference only)
-│
-├── venv/                    # Python virtual environment (git-ignored)
-│
-└── README.md                # This file
+main.py              FastAPI app: REST router + MCP mounted at /mcp
+auth.py              X-Service-Key check, JWT verification, dev token CLI
+api/rest.py          /api/forecast, /api/stock-alerts, /api/model-info
+api/mcp_server.py    MCP tools/resources/prompt (also: python -m api.mcp_server for stdio)
+core/                config, data + cache, features, model, products, access rules, forecast logic
+train.py             training pipeline (writes models/xgboost_demand.json + model_info.json)
+tests/               pytest suite on synthetic data (no MongoDB needed)
+docs/ARCHITECTURE.md how it all fits together
 ```
 
 ---
@@ -444,6 +418,8 @@ demand-server/
 |-------|-------|----------|
 | `503: Model not trained/loaded` | No trained model exists at `models/xgboost_demand.json` | Run `python train.py` |
 | `Address already in use` (port 8004) | Previous instance still running | Run `fuser -k 8004/tcp` then restart |
+| `401: Missing or invalid X-Service-Key` | `DEMAND_SERVICE_KEY` differs between Deligo and this service | Use the same value in both |
+| `/mcp` returns 503 | `DEMAND_JWT_SECRET` not set | Set it (same value in Deligo) |
 | `404: No historical data found` | Product has no orders in the database | Ensure the product has at least one delivered/completed order |
 | `TypeError: Invalid value for dtype 'int64'` | Float predictions being assigned to int column | Fixed — `quantity` column is now cast to `float64` before forecasting |
 | Slow response times | Cache expired or first request after startup | Wait for cache warm-up (~5s on first request) |
@@ -452,13 +428,13 @@ demand-server/
 
 ```bash
 # Verify the server is running
-curl http://localhost:8004/docs
+curl http://localhost:8004/health
 
 # Test a forecast
-curl http://localhost:8004/api/forecast/<product_id>?days=3
+curl -H "X-Service-Key: $DEMAND_SERVICE_KEY" http://localhost:8004/api/forecast/<product_id>?days=3
 
 # Check stock alerts for a seller
-curl "http://localhost:8004/api/stock-alerts?days=7&seller_id=<seller_profile_id>"
+curl -H "X-Service-Key: $DEMAND_SERVICE_KEY" "http://localhost:8004/api/stock-alerts?days=7&seller_id=<seller_profile_id>"
 ```
 
 ---

@@ -6,4 +6,5 @@ __pycache__/
 .Python
 env/
 build/
-models/
+models/.env
+.pytest_cache/
