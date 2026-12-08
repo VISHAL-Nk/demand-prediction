@@ -1,0 +1,4 @@
+-r requirements.txt
+# Prophet baseline for train.py (skip it with: python train.py --skip-prophet)
+prophet
+joblib

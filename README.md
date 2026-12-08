@@ -280,8 +280,9 @@ python3 -m venv venv
 source venv/bin/activate    # Linux/macOS
 # venv\Scripts\activate     # Windows
 
-# 4. Install dependencies
-pip install -r requirements.txt
+# 4. Install dependencies (requirements-train.txt adds Prophet for the training baseline;
+#    use requirements.txt alone to serve, or to train with --skip-prophet)
+pip install -r requirements-train.txt
 
 # 5. Train the ML model (first time only, or after new data)
 python train.py
@@ -291,6 +292,17 @@ python main.py
 ```
 
 The server will start on `http://localhost:8004`.
+
+### Docker
+
+```bash
+docker build -t deligo-demand .
+docker run --env-file .env -p 8004:8004 -v demand_models:/app/models deligo-demand
+docker run --rm --env-file .env -v demand_models:/app/models deligo-demand python train.py --skip-prophet
+```
+
+The image only has the serving dependencies, so train inside it with `--skip-prophet`.
+The production stack (Caddy, all services, weekly retraining) is in the deligo repo under `deploy/`.
 
 ### Automated Start (via npm)
 
